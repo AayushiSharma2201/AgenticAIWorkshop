@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable
 
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_MODEL = "anthropic/claude-haiku-4.5"
+DEFAULT_MODEL = "deepseek/deepseek-chat"
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
 
 
@@ -60,6 +60,7 @@ class LLMResponse:
 
 
 def api_key() -> str:
+    _load_dotenv()
     key = os.environ.get("OPENROUTER_API_KEY", "").strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not key:
         raise LLMError("Set OPENROUTER_API_KEY or ANTHROPIC_API_KEY.")
@@ -109,19 +110,28 @@ def chat(
     url: str = API_URL,
     sleeper: Callable[[float], None] = time.sleep,
     on_retry: Callable[[int, int, LLMError, float | None], None] | None = None,
+    system: str | None = None,
 ) -> LLMResponse:
     """Send one user message. Retry timeouts, rate limits, and dropped connections.
 
-    on_retry(attempt, max_attempts, error, delay) runs after each failed try.
-    delay is None when no attempts remain.
+    The security-review system prompt is sent on every call unless `system` is
+    set. Pass system="" to send none. on_retry(attempt, max_attempts, error,
+    delay) runs after each failed try. delay is None when no attempts remain.
     """
     if max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
     key = api_key()
     chosen = model or os.environ.get("REVIEW_MODEL", "").strip() or DEFAULT_MODEL
+    if system is None:
+        from prompts import system_prompt
+        system = system_prompt()
+    messages: list[dict] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
     payload = {
         "model": chosen,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
         "max_tokens": max_tokens,
     }
     log_prompt(prompt, chosen)
@@ -262,11 +272,16 @@ def _int_or_none(value: object) -> int | None:
 
 
 def _load_dotenv() -> None:
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
+    """Load .env without overriding variables already set in the process."""
+    path = Path(__file__).resolve().parent / ".env"
+    if not path.exists():
         return
-    load_dotenv()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        name, value = stripped.split("=", 1)
+        os.environ.setdefault(name.strip(), value.strip())
 
 
 def main() -> None:
